@@ -261,8 +261,8 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
   <div class="dlg">
     <h3>⚙️ 設定</h3>
     <div class="settings-item">
-      <div>每日提醒時間<small>每天這個時間通知你還有幾項沒做完</small></div>
-      <input type="time" class="input" id="dailyTime" style="width:auto">
+      <div>每日提醒時間<small>每天這些時間通知你還沒做完的事項</small></div>
+      <div id="dailyTimes" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end"></div>
     </div>
     <div class="settings-item">
       <div>瀏覽器通知<small id="notifyState"></small></div>
@@ -321,13 +321,19 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
   const fmtDate = s => { const d = parse(s); return `${d.getMonth()+1}/${d.getDate()}（${WEEK[d.getDay()]}）`; };
 
   /* ---------- storage ---------- */
+  const DEFAULT_TIMES = ['10:00','15:00'];
   let state = load();
   function load(){
     try{
       const raw = JSON.parse(localStorage.getItem(KEY));
-      if(raw && Array.isArray(raw.tasks)) return Object.assign({settings:{dailyTime:'09:00'},notified:{}}, raw);
+      if(raw && Array.isArray(raw.tasks)){
+        const st = Object.assign({settings:{},notified:{}}, raw);
+        // 舊版只有單一 dailyTime，改為多個提醒時間（預設 10:00、15:00）
+        if(!Array.isArray(st.settings.dailyTimes)){ st.settings.dailyTimes = DEFAULT_TIMES.slice(); delete st.settings.dailyTime; }
+        return st;
+      }
     }catch(e){}
-    return {tasks:[], settings:{dailyTime:'09:00'}, notified:{}};
+    return {tasks:[], settings:{dailyTimes:DEFAULT_TIMES.slice()}, notified:{}};
   }
   let savedTimer;
   function save(){ try{ localStorage.setItem(KEY, JSON.stringify(state)); const el=document.getElementById('saved'); if(el){ el.classList.add('show'); clearTimeout(savedTimer); savedTimer=setTimeout(()=>el.classList.remove('show'),1500); } }catch(e){ toast('無法儲存，請確認瀏覽器允許儲存資料'); } }
@@ -571,13 +577,16 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
         toast(`⏰ 提醒：${t.title}`);
       }
     });
-    const dt = state.settings.dailyTime || '09:00';
-    if(dt <= hm && state.notified.daily !== now){
-      state.notified.daily = now; dirty = true;
+    // 每日提醒：時間到了且今天還沒提醒過；若同時錯過好幾個時間，只發一則
+    const due = dailyTimes().filter(dt => dt <= hm && state.notified['daily:'+dt] !== now);
+    if(due.length){
+      due.forEach(dt => state.notified['daily:'+dt] = now); dirty = true;
       const opens = open();
       if(opens.length){
         const carried = opens.filter(t => t.created < now).length;
-        notify('📋 今日待辦提醒', `還有 ${opens.length} 項沒完成` + (carried?`，其中 ${carried} 項是之前延續下來的`:''), 'daily');
+        const names = opens.slice(0,5).map(t => '・'+t.title).join('\n') + (opens.length>5 ? `\n…還有 ${opens.length-5} 項` : '');
+        notify(`📋 還有 ${opens.length} 項沒完成` + (carried?`（${carried} 項延續中）`:''), names, 'daily');
+        toast(`📋 提醒：還有 ${opens.length} 項沒完成`);
       }
     }
     if(dirty) save();
@@ -592,9 +601,31 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
   document.addEventListener('visibilitychange', () => { if(!document.hidden){ lastDay = today(); render(); checkReminders(); } });
 
   /* ---------- settings ---------- */
-  $('#settingsBtn').onclick = () => { $('#dailyTime').value = state.settings.dailyTime||'09:00'; refreshNotifyUI(); $('#settingsDlg').showModal(); };
+  function dailyTimes(){ return [...new Set((state.settings.dailyTimes||[]).filter(t => /^\d\d:\d\d$/.test(t)))].sort(); }
+  function renderDailyTimes(){
+    const box = $('#dailyTimes'); box.innerHTML = '';
+    const times = state.settings.dailyTimes || [];
+    times.forEach((t,i) => {
+      const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const inp = document.createElement('input'); inp.type = 'time'; inp.className = 'input'; inp.style.width = 'auto'; inp.value = t;
+      inp.onchange = () => { if(!inp.value){ inp.value = t; return; } times[i] = inp.value; saveTimes(); };
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'btn ghost'; del.textContent = '✕'; del.setAttribute('aria-label','刪除這個時間');
+      del.onclick = () => { times.splice(i,1); saveTimes(); renderDailyTimes(); };
+      row.append(inp, del); box.append(row);
+    });
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'btn ghost'; add.textContent = '＋ 新增時間';
+    add.onclick = () => { times.push('12:00'); saveTimes(); renderDailyTimes(); };
+    box.append(add);
+  }
+  function saveTimes(){
+    state.settings.dailyTimes = state.settings.dailyTimes.slice().sort();
+    // 改過時間後，今天還沒到的時間點照常提醒；已過的不補發
+    const now = today(), d = new Date(), hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    dailyTimes().forEach(dt => { if(dt <= hm) state.notified['daily:'+dt] = now; });
+    save();
+  }
+  $('#settingsBtn').onclick = () => { renderDailyTimes(); refreshNotifyUI(); $('#settingsDlg').showModal(); };
   $('#closeSettings').onclick = () => $('#settingsDlg').close();
-  $('#dailyTime').onchange = e => { state.settings.dailyTime = e.target.value || '09:00'; delete state.notified.daily; save(); };
   $('#exportBtn').onclick = () => {
     const blob = new Blob([JSON.stringify({app:'mobile-secretary',version:1,tasks:state.tasks},null,2)],{type:'application/json'});
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `行動秘書備份-${today()}.json`; a.click();
