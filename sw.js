@@ -1,4 +1,4 @@
-const CACHE = 'mobile-secretary-v8';
+const CACHE = 'mobile-secretary-v9';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
@@ -19,4 +19,11 @@ self.addEventListener('notificationclick', e => {
     for (const c of cs) if ('focus' in c) return c.focus();
     return self.clients.openWindow('./');
   }));
+});
+// 由頁面通知未完成數量，Service Worker 也設定一次主畫面圖示數字（iOS 上比較穩定）
+self.addEventListener('message', e => {
+  const d = e.data || {};
+  if (d.type !== 'badge' || !self.navigator || !self.navigator.setAppBadge) return;
+  const job = d.count ? self.navigator.setAppBadge(d.count) : self.navigator.clearAppBadge();
+  if (e.waitUntil) e.waitUntil(Promise.resolve(job).catch(() => {}));
 });
