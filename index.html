@@ -507,8 +507,34 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
     }
     $('#listArea').innerHTML = html;
     document.title = opens.length ? `(${opens.length}) 行動秘書` : '行動秘書';
-    if(navigator.setAppBadge){ try{ opens.length ? navigator.setAppBadge(opens.length) : navigator.clearAppBadge(); }catch(e){} }
+    updateBadge(opens.length);
   }
+
+  /* ---------- 主畫面圖示上的未完成數字 ----------
+     iOS 只在 App 開著時能更新數字，而且常常無聲失敗（沒有通知權限、App 剛被喚醒、Service Worker 還沒就緒）。
+     所以：失敗會重試、同時請 Service Worker 也設一次、離開 App 前與發通知後再補設一次。 */
+  const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+  let badgeCount = 0, badgeRetry;
+  function updateBadge(n){
+    if(typeof n === 'number') badgeCount = n;
+    const count = badgeCount;
+    const set = () => {
+      const jobs = [];
+      if(navigator.setAppBadge) jobs.push(Promise.resolve().then(() => count ? navigator.setAppBadge(count) : navigator.clearAppBadge()));
+      const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+      if(sw && IS_IOS) sw.postMessage({type:'badge', count});
+      return Promise.all(jobs);
+    };
+    clearTimeout(badgeRetry);
+    set().catch(() => { badgeRetry = setTimeout(() => set().catch(()=>{}), 1500); });
+  }
+  navigator.serviceWorker && navigator.serviceWorker.ready && navigator.serviceWorker.ready.then(() => setTimeout(updateBadge, 300)).catch(()=>{});
+  // 離開 App（切到背景、鎖屏）前最後再設一次，iOS 凍結後就無法更新
+  document.addEventListener('visibilitychange', () => { if(document.hidden) updateBadge(); });
+  window.addEventListener('pagehide', () => updateBadge());
+  // 從背景回到 App（含從快取還原頁面）時重新計算
+  window.addEventListener('pageshow', () => { lastDay = today(); render(); });
+  window.addEventListener('focus', () => render());
 
   $('#listArea').addEventListener('click', e => {
     const b = e.target.closest('[data-act]'); if(!b) return;
@@ -545,6 +571,7 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
     if(Notification.permission==='granted'){ notify('行動秘書', '通知功能正常 👍'); return; }
     const p = await Notification.requestPermission();
     refreshNotifyUI();
+    updateBadge();
     if(p==='granted'){ notify('行動秘書','提醒已開啟，我會準時提醒你未完成的事項！'); }
     else toast('未開啟通知，仍會在畫面上提醒你');
   }
@@ -553,6 +580,7 @@ dialog::backdrop{background:rgba(3,6,15,.65)}
     const opt = {body, tag, icon:'icon-192.png', badge:'icon-192.png', renotify:!!tag};
     if(swReg && swReg.showNotification) swReg.showNotification(title, opt).catch(()=>{ try{ new Notification(title,opt); }catch(e){} });
     else { try{ new Notification(title,opt); }catch(e){} }
+    setTimeout(updateBadge, 500);
   }
   $('#notifyBtn').onclick = () => {
     if(canNotify() && Notification.permission==='default') return askNotify();
